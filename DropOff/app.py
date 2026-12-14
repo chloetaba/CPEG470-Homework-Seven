@@ -149,6 +149,8 @@ async def upload(request: Request, file: UploadFile = File(...)):
     return RedirectResponse("/", status_code=303)
 
 
+# THIS IS WHERE THE VULNERABILITY IS 
+# because we are not sanitizing the filename, a user can request a file outside of the uploads directory
 @app.get("/download")
 def download(name: str):
     path = os.path.join(str(UPLOADS), name)
