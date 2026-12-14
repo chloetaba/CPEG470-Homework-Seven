@@ -1,7 +1,7 @@
 import hashlib
 import os
 import sqlite3
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -94,6 +94,16 @@ def current_user(request: Request):
         return conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
 
 
+def resolve_upload_path(name: str) -> Path | None:
+    upload_root = UPLOADS.resolve()
+    path = (upload_root / name).resolve()
+    try:
+        path.relative_to(upload_root)
+    except ValueError:
+        return None
+    return path
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
     user = current_user(request)
@@ -137,8 +147,12 @@ async def upload(request: Request, file: UploadFile = File(...)):
     if not user:
         return RedirectResponse("/login", status_code=303)
     original = file.filename or "upload.bin"
-    stored = original
-    dest = UPLOADS / stored
+    stored = PurePosixPath(original.replace("\\", "/")).name
+    if stored in {"", ".", ".."}:
+        stored = "upload.bin"
+    dest = resolve_upload_path(stored)
+    if dest is None:
+        return HTMLResponse("Invalid filename.", status_code=400)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(await file.read())
     with db() as conn:
@@ -148,15 +162,27 @@ async def upload(request: Request, file: UploadFile = File(...)):
         )
     return RedirectResponse("/", status_code=303)
 
-
-# THIS IS WHERE THE VULNERABILITY IS 
-# because we are not sanitizing the filename, a user can request a file outside of the uploads directory
+# PATCHED
+# Created a new endpoint for downloading files
+# Checks if a user is logged in and if the file is associated with that user
 @app.get("/download")
-def download(name: str):
-    path = os.path.join(str(UPLOADS), name)
-    if not os.path.isfile(path):
+def download(request: Request, name: str):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+
+    with db() as conn:
+        file = conn.execute(
+            "SELECT stored_name FROM files WHERE user_id = ? AND stored_name = ?",
+            (user["id"], name),
+        ).fetchone()
+    if not file:
         return HTMLResponse("That file is not in the drop.", status_code=404)
-    return FileResponse(path, filename=os.path.basename(name))
+
+    path = resolve_upload_path(file["stored_name"])
+    if path is None or not path.is_file():
+        return HTMLResponse("That file is not in the drop.", status_code=404)
+    return FileResponse(path, filename=PurePosixPath(file["stored_name"]).name)
 
 
 @app.get("/health")
